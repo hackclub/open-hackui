@@ -32,7 +32,7 @@ You might need to run `docker compose down && docker compose up -d` for the chan
     - `real`: gets a real key from [ai.hackclub.com](https://ai.hackclub.com) (doesn't work yet, needs mahad)
 6. log out and back in, as everyone gets their key at login
 
-The connection to Hack Club AI and the models are added for you. The model list refreshes once a day, at the first login after 24 hours. In the same settings, you can change the max price of the models and which ones to hide.
+The connection to Hack Club AI, the models and a web search tool are added for you. The model list refreshes once a day, at the first login after 24 hours. In the same settings, you can change the max price of the models and which ones to hide.
 
 ## and now?
 Pick a model and go chatting! In `test` mode you'll get an error, because the key is fake (it looks like `sk_test_13:07:42_...`).
@@ -50,6 +50,8 @@ Open WebUI has Event functions, which run inside Open WebUI when something happe
 3. Once a day, it gets the models from ai.hackclub.com and gives them a nice name and an icon.
 
 There is one connection to ai.hackclub.com for everyone, with the header `Bearer {{user.variables.hackclub_ai_key}}`. So Open WebUI fills in the key of the user who is chatting.
+
+Web search is a tool that Inserther adds, called `hackclub_search`. It uses [Exa](https://exa.ai) through ai.hackclub.com, also with the key of the user who is chatting, and is on by default for every model. A search costs about $0.007 of their daily limit.
 
 # who?
 [ai.hackclub.com](https://ai.hackclub.com) exists, but there is no general UI. A lot of Hack Clubbers made some (including [me](https://github.com/MatthiasLubbertsen/HatGPT)!), but none have all features. I used Open WebUI in the past and it feels super polished. <!-- crazy scentence, update it -->

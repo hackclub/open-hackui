@@ -1,8 +1,8 @@
 """
 title: Inserther
 author: Open HackUI
-description: Gives every user their own Hack Club AI key at login, and keeps the model list up to date.
-version: 3.0.1
+description: Gives every user their own Hack Club AI key at login, keeps the model list up to date, and adds web search.
+version: 3.1.0
 """
 
 import asyncio
@@ -21,7 +21,10 @@ from pydantic import BaseModel, Field
 from open_webui.models.config import Config
 from open_webui.models.models import ModelForm, Models
 from open_webui.models.oauth_sessions import OAuthSessions
+from open_webui.models.tools import ToolForm, Tools
 from open_webui.models.users import Users
+from open_webui.utils.plugin import load_tool_module_by_id
+from open_webui.utils.tools import get_tool_specs
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +42,63 @@ CONNECTION = {
     "auth_type": "none",
     "headers": {"Authorization": "Bearer {{user.variables.%s}}" % KEY_VARIABLE},
 }
+
+# Functions can't be tools, so this is saved as a separate one. Searches use the key of the user who is chatting.
+SEARCH_TOOL_ID = "hackclub_search"
+SEARCH_TOOL = '''"""
+title: Web search
+author: Open HackUI
+description: Searches the web with Exa, through ai.hackclub.com. Added by Inserther, which overwrites changes.
+"""
+
+import json
+
+import aiohttp
+
+from open_webui.models.users import Users
+
+
+class Tools:
+    def __init__(self):
+        self.citation = False  # The sources are sent below.
+
+    async def web_search(self, query: str, __user__: dict, __event_emitter__=None) -> str:
+        """
+        Search the web. Use this for recent events, facts you are not sure about, or when the user asks for it.
+        Link the pages you used in your answer, as markdown links.
+
+        :param query: What to search for
+        """
+        user = await Users.get_user_by_id(__user__["id"])
+        key = user.variables.get("%(key)s")
+        if not key:
+            return "Error: the user has no Hack Club AI key. They get one when they log in again."
+
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with session.post(
+                "%(url)s/exa/search",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"query": query, "numResults": 5, "contents": {"text": {"maxCharacters": 2000}}},
+            ) as resp:
+                if resp.status == 402:
+                    return "Error: the user reached their daily Hack Club AI limit. It resets at 00:00 UTC."
+                if resp.status != 200:
+                    return f"Error: the search failed with status {resp.status}: {(await resp.text())[:300]}"
+                results = (await resp.json())["results"]
+
+        pages = []
+        for result in results:
+            url, title, text = result["url"], result.get("title") or result["url"], result.get("text") or ""
+            pages.append({"title": title, "url": url, "date": result.get("publishedDate"), "text": text})
+            if __event_emitter__:
+                source = {
+                    "source": {"name": title, "url": url},
+                    "document": [text],
+                    "metadata": [{"source": url, "name": title}],
+                }
+                await __event_emitter__({"type": "source", "data": source})
+        return json.dumps(pages, ensure_ascii=False)
+''' % {"key": KEY_VARIABLE, "url": BASE_URL}
 
 # Keys from Test mode, and the ones the old Inserther service made up.
 FAKE_KEY = re.compile(r"sk_(test_|\d\d:\d\d:\d\d_)")
@@ -192,6 +252,7 @@ class Event:
             names = await self.fetch_models()
             await self.save_models(names)
             await self.save_connection(list(names))
+            await self.save_search_tool()
             self.refreshed_at = time.time()
             log.info("Refreshed the model list, %d models", len(names))
 
@@ -279,3 +340,32 @@ class Event:
         configs[str(index)] = {**config, "model_ids": model_ids}
         updates |= {"openai.api_base_urls": urls, "openai.api_keys": keys, "openai.api_configs": configs}
         await Config.upsert(updates)
+
+    # Search
+
+    async def save_search_tool(self):
+        """Adds the search tool and turns it on for every model, or updates its code."""
+        tool = await Tools.get_tool_by_id(SEARCH_TOOL_ID)
+        if tool and tool.content == SEARCH_TOOL:
+            return
+
+        module, manifest, _ = await load_tool_module_by_id(SEARCH_TOOL_ID, content=SEARCH_TOOL)
+        specs = get_tool_specs(module)
+        meta = {"description": manifest["description"], "manifest": manifest}
+        if tool:
+            await Tools.update_tool_by_id(SEARCH_TOOL_ID, {"content": SEARCH_TOOL, "specs": specs, "meta": meta})
+            return
+
+        form = ToolForm(
+            id=SEARCH_TOOL_ID,
+            name=manifest["title"],
+            content=SEARCH_TOOL,
+            meta=meta,
+            access_grants=[{"principal_type": "user", "principal_id": "*", "permission": "read"}],
+        )
+        await Tools.insert_new_tool((await Users.get_first_user()).id, form, specs)
+
+        # Only the first time, so an admin can change it in Models > default settings.
+        defaults = await Config.get("models.default_metadata") or {}
+        tool_ids = defaults.get("toolIds") or []
+        await Config.upsert({"models.default_metadata": {**defaults, "toolIds": [*tool_ids, SEARCH_TOOL_ID]}})
