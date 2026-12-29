@@ -22,13 +22,9 @@ You might need to run `docker compose down && docker compose up -d` for the chan
 
 ### stupid manual steps:
 1. login with your admin account
-2. go to the admin panel
-3. and go to General
-4. scroll down and change the settings as indicated in the screenshot:
-
-![image](edit_webhook_ss.png)
-
-I can't control this with `.env` vars because Open WebUI did an update without env config 😭 I made a github issue [here](https://github.com/open-webui/open-webui/issues/26650), hopefully they fix it soon ![yay](https://wsrv.nl/?url=https://emoji.slack-edge.com/T09V59WQY1E/rayge/04c1a244b7329bf8.png&w=16&h=16)
+2. go to the admin panel, then Functions
+3. make a new function, paste in [`functions/inserther.py`](functions/inserther.py) and save it
+4. turn it on
 
 ## and now?
 It has inserted a (dummy for now (it has a timestamp in it)) api key for ya! Along with a proxy to have CORS working good, and some preconfigured models (so no expensive ones are used). 
@@ -46,11 +42,9 @@ Once ~~mahad responds to my dms~~ I get some stuff sorted out, the api key will 
 ## what?
 This will sound a bit cunfusing. If you don't get it, I'd love to explain it to you! Contact [me on the Slack](https://hackclub.enterprise.slack.com/team/U0A55A4B21K) or use [#open-hackui](https://hackclub.enterprise.slack.com/archives/C0B8SN92ALR).
 
-Open WebUI has an admin webhook feature, which fires when a new user is made. This webhook is configured to Inserther. When Inserther recieves the webhook, these steps are followed:
-1. We make an JWT (Json Web Token) with the given `userId` and the signing secret that Open HackUI uses. Now we have a valid JWT token for the user, which we can use to make changes on the user settings on behalf of the user.
-2. aaaaaaaa
-3. It fetches the current user settings (which is `null` but we don't care) on behalf of the user (with the JWT), and set the direct connections to the nginx proxy and the api key to the api key of step 2. 
-4. (when an user is not an verified teen, we don't get an key from ai.hackclub.com and stop there.)
+Open WebUI has Event functions, which run inside Open WebUI when something happens. [`functions/inserther.py`](functions/inserther.py) runs when a new user is made:
+1. It gets an api key from Inserther (`/api/key`).
+2. It sets the direct connections in the user's settings to the nginx proxy and that api key.
 
 # who?
 [ai.hackclub.com](https://ai.hackclub.com) exists, but there is no general UI. A lot of Hack Clubbers made some (including [me](https://github.com/MatthiasLubbertsen/HatGPT)!), but none have all features. I used Open WebUI in the past and it feels super polished. <!-- crazy scentence, update it -->
@@ -62,4 +56,4 @@ TODO:
 - [x] webmanifest
 - [ ] init
 - [ ] vars to fill in .env - don't forget url
-- [ ] add `PROXY_URL` to `Inserther/server.js`
+- [x] add `PROXY_URL` to Inserther
