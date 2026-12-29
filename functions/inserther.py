@@ -1,21 +1,25 @@
 """
 title: Inserther
 author: Open HackUI
-description: On login, saves the user's Slack ID and gives them a direct connection to ai.hackclub.com.
-version: 2.0.0
+description: Gives every user their own Hack Club AI key at login, and keeps the model list up to date.
+version: 3.0.0
 """
 
 import asyncio
 import logging
-import os
 import re
 import secrets
+import time
 from collections import defaultdict
+from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import aiohttp
 from pydantic import BaseModel, Field
 
+from open_webui.models.config import Config
+from open_webui.models.models import ModelForm, Models
 from open_webui.models.oauth_sessions import OAuthSessions
 from open_webui.models.users import Users
 
@@ -23,66 +27,104 @@ log = logging.getLogger(__name__)
 
 ME_URL = "https://auth.hackclub.com/api/v1/me"
 KEYS_URL = "https://ai.hackclub.com/internal/keys"
+BASE_URL = "https://ai.hackclub.com/proxy/v1"
 TIMEOUT = aiohttp.ClientTimeout(total=15)
+DAY = 24 * 60 * 60
 
-# Keys from Test mode, and the timestamped ones the old Inserther service made up.
+# Each user's key is a user variable, which the shared connection puts in its Authorization header.
+KEY_VARIABLE = "hackclub_ai_key"
+CONNECTION = {
+    "enable": True,
+    "connection_type": "external",
+    "auth_type": "none",
+    "headers": {"Authorization": "Bearer {{user.variables.%s}}" % KEY_VARIABLE},
+}
+
+# Keys from Test mode, and the ones the old Inserther service made up.
 FAKE_KEY = re.compile(r"sk_(test_|\d\d:\d\d:\d\d_)")
 
-
-def merge_models(current: list, old: list, new: list) -> list:
-    """Apply what changed between old and new to a user's own list. No duplicates."""
-    removed = set(old) - set(new)
-    added = [model for model in new if model not in old]
-    merged = [model for model in current if model and model not in removed]
-    # An empty list would show every model, including the expensive ones.
-    return list(dict.fromkeys(merged + added)) or new
+ICON_URL = "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-avatar@2.12.0/avatars/%s.webp"
+# First part of the model ID: icon name. The rest gets the default icon.
+ICONS = {
+    "aion-labs": "aionlabs",
+    "amazon": "nova",
+    "anthropic": "claude",
+    "baidu": "wenxin",
+    "bytedance": "bytedance",
+    "bytedance-seed": "doubao",
+    "cohere": "cohere",
+    "deepseek": "deepseek",
+    "fireworks": "fireworks",
+    "google": "google",
+    "ibm-granite": "ibm",
+    "inclusionai": "ling",
+    "inference-net": "inference",
+    "liquid": "liquid",
+    "meta": "meta",
+    "meta-llama": "meta",
+    "microsoft": "microsoft",
+    "minimax": "minimax",
+    "mistralai": "mistral",
+    "moonshotai": "moonshot",
+    "morph": "morph",
+    "nvidia": "nvidia",
+    "openai": "openai",
+    "openrouter": "openrouter",
+    "perceptron": "perceptron",
+    "perplexity": "perplexity",
+    "qwen": "qwen",
+    "reflection": "reflection",
+    "rekaai": "reka",
+    "relace": "relace",
+    "sakana": "sakana",
+    "stepfun": "stepfun",
+    "tencent": "hunyuan",
+    "upstage": "upstage",
+    "x-ai": "grok",
+    "xiaomi": "xiaomimimo",
+    "z-ai": "zai",
+}
 
 
 class Event:
     class Valves(BaseModel):
         MODE: Literal["off", "test", "real"] = Field(
             default="off",
-            description="off: only save Slack IDs. test: add the connection with a fake key. "
+            description="off: only save Slack IDs. test: give users a fake key. "
             "real: get a key from ai.hackclub.com, also for users who still have a fake one.",
         )
-        MODELS: str = Field(
-            default="xiaomi/mimo-v2.5, qwen/qwen3.6-flash",
-            description="Model IDs, separated by commas. Saving adds and removes the changed models for everyone.",
+        MAX_PRICE: float = Field(
+            default=1,
+            ge=0,
+            description="Only show models that cost at most this many dollars per million output tokens.",
         )
-        PROXY_URL: str = Field(
-            default=os.getenv("PROXY_URL", ""),
-            description="Host of the CORS proxy, without https://",
+        EXCLUDE: str = Field(
+            default="cognitivecomputations/, gryphe/, sao10k/, thedrummer/",
+            description="Hide models whose ID starts with one of these, separated by commas. "
+            "The default hides uncensored and roleplay models.",
         )
 
     def __init__(self):
         self.valves = self.Valves()
-        self.locks = defaultdict(asyncio.Lock)
+        self.user_locks = defaultdict(asyncio.Lock)
+        self.models_lock = asyncio.Lock()
+        self.refreshed_at = 0
 
     async def event(self, event: dict, __id__: str):
         name = event.get("event")
         subject_id = (event.get("subject") or {}).get("id")
 
         if name == "auth.logged_in" and subject_id:
-            async with self.locks[subject_id]:
-                await self.on_login(subject_id)
-        elif name == "function.valves_updated" and subject_id == __id__:
-            await self.update_everyone()
+            try:
+                async with self.user_locks[subject_id]:
+                    await self.on_login(subject_id)
+            finally:
+                # Functions have no timer, so the first login after a day refreshes the models.
+                await self.refresh_models()
+        elif name in ("function.enabled", "function.valves_updated") and subject_id == __id__:
+            await self.refresh_models(force=True)
 
-    # Settings
-
-    def models(self) -> list:
-        models = [model.strip() for model in re.split(r"[,\n]", self.valves.MODELS)]
-        models = list(dict.fromkeys(model for model in models if model))
-        if not models:
-            raise ValueError("MODELS is empty")
-        return models
-
-    def base_url(self) -> str:
-        if not self.valves.PROXY_URL:
-            raise ValueError("PROXY_URL is not set")
-        return f"https://{self.valves.PROXY_URL}/proxy/v1"
-
-    # Events
+    # Users
 
     async def on_login(self, user_id: str):
         mode = self.valves.MODE
@@ -91,87 +133,21 @@ class Event:
             return
 
         user = await Users.get_user_by_id(user_id)
-        state = (user.info or {}).get("inserther") or {}
-        urls, keys, configs = self.connections(user)
-        index = self.find(urls)
+        key = user.variables.get(KEY_VARIABLE)
+        if key and not (mode == "real" and FAKE_KEY.match(key)):
+            return
 
-        if index is None:
-            # They got this kind of key before and deleted the connection, so leave it deleted.
-            if state.get("key") == "real" or state.get("key") == mode:
-                return
-            needs_key = True
-        else:
-            needs_key = mode == "real" and bool(FAKE_KEY.match(keys[index] or "sk_test_"))
-
-        key = None
-        if needs_key:
-            key = await self.real_key(slack_id) if mode == "real" else f"sk_test_{secrets.token_hex(12)}"
-            if key is None:
+        if mode == "real":
+            if not slack_id:
                 log.warning("User %s has no Slack ID, so no key", user_id)
-                if index is None:
-                    return
-
-        await self.save(user, key, mode)
-
-    async def update_everyone(self):
-        self.models()  # stop here if the list is empty
-        for listed in (await Users.get_users())["users"]:
-            async with self.locks[listed.id]:
-                user = await Users.get_user_by_id(listed.id)
-                if user and self.find(self.connections(user)[0]) is not None:
-                    try:
-                        await self.save(user)
-                    except Exception:
-                        log.exception("Could not update the models of user %s", user.id)
-
-    # The user's connection
-
-    def connections(self, user) -> tuple:
-        ui = (user.settings.ui if user.settings else None) or {}
-        direct = ui.get("directConnections") or {}
-        urls = list(direct.get("OPENAI_API_BASE_URLS") or [])
-        keys = list(direct.get("OPENAI_API_KEYS") or [])
-        keys += [""] * (len(urls) - len(keys))
-        return urls, keys, dict(direct.get("OPENAI_API_CONFIGS") or {})
-
-    def find(self, urls: list) -> int | None:
-        url = self.base_url()
-        return next((i for i, item in enumerate(urls) if item.rstrip("/") == url), None)
-
-    async def save(self, user, key: str | None = None, mode: str | None = None):
-        """Add or update our connection. Other connections stay as they are."""
-        info = dict(user.info or {})
-        state = dict(info.get("inserther") or {})
-        urls, keys, configs = self.connections(user)
-        index = self.find(urls)
-        models = self.models()
-
-        if index is None:
-            index = len(urls)
-            urls.append(self.base_url())
-            keys.append("")
-            config = {"enable": True, "connection_type": "external", "auth_type": "bearer", "prefix_id": ""}
-            config["model_ids"] = models
+                return
+            key = await self.real_key(slack_id)
         else:
-            config = dict(configs.get(str(index)) or {})
-            if "models" in state:
-                config["model_ids"] = merge_models(config.get("model_ids") or [], state["models"], models)
-            else:
-                # First time we see this user, so set the list no matter what was in it.
-                config["model_ids"] = models
+            now = datetime.now(ZoneInfo("Europe/Amsterdam"))
+            key = f"sk_test_{now:%H:%M:%S}_{secrets.token_hex(12)}"
 
-        configs[str(index)] = config
-        state["models"] = models
-        if key:
-            keys[index] = key
-            state["key"] = mode
-
-        direct = {"OPENAI_API_BASE_URLS": urls, "OPENAI_API_KEYS": keys, "OPENAI_API_CONFIGS": configs}
-        await Users.update_user_settings_by_id(user.id, {"ui": {"directConnections": direct}})
-        await Users.update_user_by_id(user.id, {"info": {**info, "inserther": state}})
-        log.info("Updated the connection of user %s", user.id)
-
-    # Hack Club
+        await Users.update_user_by_id(user_id, {"variables": {**user.variables, KEY_VARIABLE: key}})
+        log.info("Saved a %s key for user %s", mode, user_id)
 
     async def save_slack_id(self, user_id: str) -> str | None:
         """Shown in Admin panel > Users > edit, next to the Hack Club Auth ID."""
@@ -194,9 +170,7 @@ class Event:
             await Users.update_user_oauth_by_id(user_id, "slack", slack_id)
         return slack_id
 
-    async def real_key(self, slack_id: str | None) -> str | None:
-        if not slack_id:
-            return None
+    async def real_key(self, slack_id: str) -> str:
         async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
             async with session.post(KEYS_URL, json={"slackId": slack_id, "name": "Open HackUI"}) as resp:
                 resp.raise_for_status()
@@ -206,3 +180,99 @@ class Event:
         if not isinstance(key, str) or not key:
             raise ValueError("No key in the response from ai.hackclub.com")
         return key
+
+    # Models
+
+    async def refresh_models(self, force: bool = False):
+        if self.valves.MODE == "off":
+            return
+        async with self.models_lock:
+            if not force and time.time() - self.refreshed_at < DAY:
+                return
+            names = await self.fetch_models()
+            await self.save_models(names)
+            await self.save_connection(list(names))
+            self.refreshed_at = time.time()
+            log.info("Refreshed the model list, %d models", len(names))
+
+    async def fetch_models(self) -> dict:
+        """The models to show, as {id: name}. Raises if there are none, so the old list stays."""
+        async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+            async with session.get(f"{BASE_URL}/models") as resp:
+                resp.raise_for_status()
+                models = (await resp.json())["data"]
+
+        exclude = tuple(item.strip() for item in self.valves.EXCLUDE.split(",") if item.strip())
+        names = {}
+        for model in models:
+            model_id = model["id"]
+            # "~" is an alias of another model, and these endings are other versions of the same model.
+            if model_id.startswith("~") or model_id.endswith((":batch", ":tee")) or model_id.startswith(exclude):
+                continue
+            if (model.get("architecture") or {}).get("output_modalities") != ["text"]:
+                continue
+            try:
+                price = float(model["pricing"]["completion"]) * 1_000_000
+            except (KeyError, TypeError, ValueError):
+                continue
+            # Routers have a price of -1, because it depends on the model they pick.
+            if 0 <= price <= self.valves.MAX_PRICE:
+                # "Qwen: Qwen3.8 Flash" becomes "Qwen3.8 Flash"
+                names[model_id] = " ".join((model.get("name") or model_id).split(": ", 1)[-1].split())
+
+        if not names:
+            raise ValueError("No models left to show")
+        return names
+
+    async def save_models(self, names: dict):
+        """Gives models a name and an icon, and shows them to everyone. Only touches models it added itself."""
+        existing = {model.id: model for model in await Models.get_all_models()}
+        owner = await Users.get_first_user()
+
+        for model_id, name in names.items():
+            if model_id in existing:
+                continue
+            icon = ICONS.get(model_id.split("/")[0])
+            meta = {"inserther": True}
+            if icon:
+                meta["profile_image_url"] = ICON_URL % icon
+            await Models.insert_new_model(
+                ModelForm(
+                    id=model_id,
+                    name=name,
+                    meta=meta,
+                    params={},
+                    access_grants=[{"principal_type": "user", "principal_id": "*", "permission": "read"}],
+                ),
+                owner.id,
+            )
+
+        for model_id, model in existing.items():
+            if model_id not in names and model.meta.model_dump().get("inserther"):
+                await Models.delete_model_by_id(model_id)
+
+    async def save_connection(self, model_ids: list):
+        """Adds the shared connection, or updates its models. Other connections stay as they are."""
+        values = await Config.get_many("openai.api_base_urls", "openai.api_keys", "openai.api_configs")
+        urls = list(values.get("openai.api_base_urls") or [])
+        keys = list(values.get("openai.api_keys") or [])
+        keys += [""] * (len(urls) - len(keys))
+        configs = dict(values.get("openai.api_configs") or {})
+        updates = {}
+
+        if BASE_URL in urls:
+            index = urls.index(BASE_URL)
+            config = configs.get(str(index)) or CONNECTION
+        else:
+            if urls == ["https://api.openai.com/v1"] and not keys[0]:
+                # Open WebUI's default connection, which does nothing without a key.
+                urls, keys, configs = [], [], {}
+            index = len(urls)
+            urls.append(BASE_URL)
+            keys.append("")
+            config = CONNECTION
+            updates["openai.enable"] = True
+
+        configs[str(index)] = {**config, "model_ids": model_ids}
+        updates |= {"openai.api_base_urls": urls, "openai.api_keys": keys, "openai.api_configs": configs}
+        await Config.upsert(updates)
