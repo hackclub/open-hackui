@@ -2,7 +2,7 @@
 title: Inserther
 author: Open HackUI
 description: Gives every user their own Hack Club AI key at login, keeps the model list up to date, and adds web search.
-version: 3.1.0
+version: 3.1.1
 """
 
 import asyncio
@@ -80,10 +80,8 @@ class Tools:
                 headers={"Authorization": f"Bearer {key}"},
                 json={"query": query, "numResults": 5, "contents": {"text": {"maxCharacters": 2000}}},
             ) as resp:
-                if resp.status == 402:
-                    return "Error: the user reached their daily Hack Club AI limit. It resets at 00:00 UTC."
                 if resp.status != 200:
-                    return f"Error: the search failed with status {resp.status}: {(await resp.text())[:300]}"
+                    return f"Error from Hack Club AI (status {resp.status}): {(await resp.text())[:300]}"
                 results = (await resp.json())["results"]
 
         pages = []
