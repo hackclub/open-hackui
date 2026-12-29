@@ -2,7 +2,7 @@
 title: Inserther
 author: Open HackUI
 description: Gives every user their own Hack Club AI key at login, and keeps the model list up to date.
-version: 3.0.0
+version: 3.0.1
 """
 
 import asyncio
@@ -210,6 +210,9 @@ class Event:
             if model_id.startswith("~") or model_id.endswith((":batch", ":tee")) or model_id.startswith(exclude):
                 continue
             if (model.get("architecture") or {}).get("output_modalities") != ["text"]:
+                continue
+            # Open WebUI sends tools with every chat, and models that can't use them reject that.
+            if "tools" not in (model.get("supported_parameters") or []):
                 continue
             try:
                 price = float(model["pricing"]["completion"]) * 1_000_000
