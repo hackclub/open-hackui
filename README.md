@@ -28,32 +28,28 @@ You might need to run `docker compose down && docker compose up -d` for the chan
 4. turn it on
 5. open its settings and pick a `MODE`:
     - `off`: only saves Slack IDs
-    - `test`: adds the connection with a fake key, to see if it works
+    - `test`: gives everyone a fake key, to see if it works
     - `real`: gets a real key from [ai.hackclub.com](https://ai.hackclub.com) (doesn't work yet, needs mahad)
-6. log out and back in, as everything happens at login
+6. log out and back in, as everyone gets their key at login
 
-You can change the models in the same settings. Added and removed models are applied to everyone, and the models people picked themselves stay.
+The connection to Hack Club AI and the models are added for you. The model list refreshes once a day, at the first login after 24 hours. In the same settings, you can change the max price of the models and which ones to hide.
 
 ## and now?
-In `test` mode, it has inserted a dummy api key (`sk_test_...`) for ya! Along with a proxy to have CORS working good, and some preconfigured models (so no expensive ones are used). 
-1. First, open settings:
-![image](settings_ss.png)
-2. Follow the red squares, and see the stuff configured in yellow:
-![image](see_key_ss.png)
-3. (optionally, to see the proxy working) get a new key from [ai.hackclub.com](https://ai.hackclub.com) and put it in the api key field, and go chatting! 
+Pick a model and go chatting! In `test` mode you'll get an error, because the key is fake (it looks like `sk_test_13:07:42_...`).
+
+You can see your key in Settings > Profile. Want to use your own? Get one from [ai.hackclub.com](https://ai.hackclub.com) and put it in `hackclub_ai_key` there.
 
 (the slow response times are not my fault, it's Hack Club AI 🤷)
-
-Once ~~mahad responds to my dms~~ I get some stuff sorted out, the api key will be a real key from [ai.hackclub.com](https://ai.hackclub.com) and you can use it instantly!
-
 
 ## what?
 This will sound a bit cunfusing. If you don't get it, I'd love to explain it to you! Contact [me on the Slack](https://hackclub.enterprise.slack.com/team/U0A55A4B21K) or use [#open-hackui](https://hackclub.enterprise.slack.com/archives/C0B8SN92ALR).
 
 Open WebUI has Event functions, which run inside Open WebUI when something happens. [`functions/inserther.py`](functions/inserther.py) runs when a user logs in:
 1. It gets their Slack ID from Hack Club Auth and saves it. You can see it in the admin panel when you edit a user.
-2. It gets an api key for that Slack ID from ai.hackclub.com.
-3. It adds a direct connection to the nginx proxy with that key to the user's settings.
+2. If they don't have a key yet, it gets one from ai.hackclub.com and saves it as the user variable `hackclub_ai_key`.
+3. Once a day, it gets the models from ai.hackclub.com and gives them a nice name and an icon.
+
+There is one connection to ai.hackclub.com for everyone, with the header `Bearer {{user.variables.hackclub_ai_key}}`. So Open WebUI fills in the key of the user who is chatting.
 
 # who?
 [ai.hackclub.com](https://ai.hackclub.com) exists, but there is no general UI. A lot of Hack Clubbers made some (including [me](https://github.com/MatthiasLubbertsen/HatGPT)!), but none have all features. I used Open WebUI in the past and it feels super polished. <!-- crazy scentence, update it -->
