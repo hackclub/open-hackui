@@ -1,6 +1,6 @@
 services:
   openwebui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui:v0.14.3
     ports:
       - "5781:8080"
     restart: unless-stopped
@@ -31,22 +31,9 @@ services:
     networks:
       - internal
 
-  inserther:
-    build:
-      dockerfile: ./inserther/DOCKERFILE
-    restart: unless-stopped
-    volumes:
-      - ./.env:/app/.env:ro
-    networks:
-      internal:
-        ipv4_address: 10.99.0.10
-
 networks:
   internal:
     driver: bridge
-    ipam:
-      config:
-        - subnet: 10.99.0.0/24
 
 volumes:
   open-webui:
