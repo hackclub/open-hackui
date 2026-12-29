@@ -11,13 +11,11 @@ Non-exhaustive list of setup steps:
     - WEBUI_SECRET_KEY (create with `openssl rand -hex 32`)
 4. Run `docker compose up -d`
 
-Open HackUI should be up and running on port `1927` and the proxy on port `9173`. Deploy both to a domain.
+Open HackUI should be up and running on port `5781`. Deploy it to a domain.
 
 Make sure to edit these vars to their deployed urls in `.env`:
 - `WEBUI_URL` (your deployed Open HackUI instance url)
 - `CORS_ALLOW_ORIGIN` (same as `WEBUI_URL`, otherwise other sites can read your users' chats)
-- `PROXY_URL` (your deployed proxy url)
-- `EXTERNAL_PWA_MANIFEST_URL` (your proxy url + `backend/manifest.json`)
 
 You might need to run `docker compose down && docker compose up -d` for the changes to apply!
 
@@ -60,6 +58,6 @@ After months of DMs with @skyfallwastaken (mahad), Open HackUI was born. A free 
 
 TODO: 
 - [ ] make readme from memos
-- [x] webmanifest
+- [ ] webmanifest (needs permission from Open WebUI to change the name and logo)
 - [ ] init
 - [ ] vars to fill in .env - don't forget url
