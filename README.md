@@ -31,6 +31,7 @@ You might need to run `docker compose down && docker compose up -d` for the chan
     - `test`: gives everyone a fake key, to see if it works
     - `real`: gets a real key from [ai.hackclub.com](https://ai.hackclub.com) (doesn't work yet, needs mahad)
 6. log out and back in, as everyone gets their key at login
+7. add [`functions/email_guard.py`](functions/email_guard.py) the same way and turn it on. Without it, every user can look up everyone's email address
 
 The connection to Hack Club AI, the models and a web search tool are added for you. The model list refreshes once a day, at the first login after 24 hours. In the same settings, you can change the max price of the models and which ones to hide.
 
